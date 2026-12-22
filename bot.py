@@ -77,7 +77,19 @@ def targets(equity):
         weights[sym]=equity*w
     return weights
 
+CHUNK=float(os.environ.get("CHUNK_USD","2500"))
 def order(sym,side,notional=None,qty=None):
+    # predicted.gg caps an order at 10% of the last minute's traded volume,
+    # so large entries are worked in small chunks with pauses between them.
+    if notional is not None and notional>CHUNK:
+        left=notional
+        while left>0:
+            part=min(CHUNK,left); _order_once(sym,side,notional=part)
+            left-=part; time.sleep(3)
+        return None
+    return _order_once(sym,side,notional=notional,qty=qty)
+
+def _order_once(sym,side,notional=None,qty=None):
     global _seq; _seq+=1
     body={"client_order_id":f"mf1.{COMMIT8}.{_seq}","symbol":sym,
           "asset_class":ASSET_CLASS,"side":side,"type":"market","time_in_force":"gtc"}
@@ -90,7 +102,13 @@ def order(sym,side,notional=None,qty=None):
         print(body["client_order_id"],side,sym,body.get("notional") or body.get("qty"),o.get("status"),o.get("filled_qty"))
         return resp
     except urllib.error.HTTPError as e:
-        print(body["client_order_id"],"HTTP",e.code,e.read().decode()[:300],file=sys.stderr)
+        raw=e.read().decode()
+        print(body["client_order_id"],"HTTP",e.code,raw[:300],file=sys.stderr)
+        # volume cap: retry once at 90% of the venue's stated max qty
+        try:
+            max_qty=float(json.loads(raw)["details"]["max_qty"])
+            if max_qty>0: return _order_once(sym,side,qty=max_qty*0.9)
+        except Exception: pass
 
 def positions():
     d=http(API+"/v1/positions",auth=True)
